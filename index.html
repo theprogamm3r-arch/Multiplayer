@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Infinite Multiplayer Canvas Game</title>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #1a1a1a;
+            font-family: sans-serif;
+            user-select: none;
+            touch-action: none;
+        }
+
+        #gameCanvas {
+            display: block;
+        }
+
+        /* Networking UI */
+        #network-panel {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.7);
+            color: white;
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 14px;
+            z-index: 10;
+            pointer-events: auto;
+        }
+        input, button {
+            padding: 5px;
+            margin-top: 5px;
+            border-radius: 3px;
+            border: none;
+        }
+        button {
+            background: #2ecc71;
+            color: white;
+            cursor: pointer;
+        }
+
+        /* Mobile Controls Overlay */
+        .controls {
+            position: absolute;
+            bottom: 30px;
+            width: 100%;
+            display: flex;
+            justify-content: space-between;
+            padding: 0 40px;
+            box-sizing: border-box;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        #joystick-container {
+            width: 120px;
+            height: 120px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 50%;
+            position: relative;
+            pointer-events: auto;
+            border: 2px solid rgba(255, 255, 255, 0.3);
+        }
+
+        #joystick-knob {
+            width: 50px;
+            height: 50px;
+            background: #3498db;
+            border-radius: 50%;
+            position: absolute;
+            top: 35px;
+            left: 35px;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.5);
+        }
+
+        #jump-btn {
+            width: 80px;
+            height: 80px;
+            background: #e74c3c;
+            border-radius: 50%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            font-weight: bold;
+            pointer-events: auto;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.5);
+            cursor: pointer;
+        }
+        #jump-btn:active { transform: scale(0.9); background: #c0392b; }
+    </style>
+</head>
+<body>
+
+    <div id="network-panel">
+        <div>Your ID: <strong id="my-id">Connecting...</strong></div>
+        <input type="text" id="peer-id-input" placeholder="Enter friend's ID">
+        <button id="connect-btn">Connect to Friend</button>
+        <div id="status" style="color: #f1c40f; margin-top: 5px;">Status: Standalone</div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div class="controls">
+        <div id="joystick-container">
+            <div id="joystick-knob"></div>
+        </div>
+        <div id="jump-btn">JUMP</div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const knob = document.getElementById('joystick-knob');
+        const joystickCont = document.getElementById('joystick-container');
+        const jumpBtn = document.getElementById('jump-btn');
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // Constants
+        const GROUND_Y = 200; // Y coordinate of the ground relative to world 0
+
+        // Local Player State
+        const player = {
+            x: 100,
+            y: -100, // Spawn slightly in the air
+            size: 40,
+            color: '#2ecc71',
+            dx: 0,
+            dy: 0,
+            speed: 6,
+            gravity: 0.6,
+            jumpPower: -14,
+            grounded: false
+        };
+
+        // Camera Object
+        const camera = {
+            x: 0,
+            y: 0
+        };
+
+        // Remote Player State
+        let remotePlayer = null;
+
+        // Joystick Logic
+        let moveX = 0;
+        let isTouching = false;
+
+        function handleJoystick(e) {
+            if (!isTouching) return;
+            const rect = joystickCont.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2;
+            const centerY = rect.top + rect.height / 2;
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+
+            let dx = clientX - centerX;
+            let dy = clientY - centerY;
+            const distance = Math.min(Math.sqrt(dx*dx + dy*dy), 50);
+            const angle = Math.atan2(dy, dx);
+
+            knob.style.transform = `translate(${Math.cos(angle) * distance}px, ${Math.sin(angle) * distance}px)`;
+            moveX = (Math.cos(angle) * distance) / 50; 
+        }
+
+        joystickCont.addEventListener('mousedown', () => isTouching = true);
+        joystickCont.addEventListener('touchstart', (e) => { isTouching = true; e.preventDefault(); });
+        window.addEventListener('mousemove', handleJoystick);
+        window.addEventListener('touchmove', handleJoystick);
+
+        const stopJoystick = () => { isTouching = false; knob.style.transform = 'translate(0,0)'; moveX = 0; };
+        window.addEventListener('mouseup', stopJoystick);
+        window.addEventListener('touchend', stopJoystick);
+
+        function jump() {
+            if (player.grounded) {
+                player.dy = player.jumpPower;
+                player.grounded = false;
+            }
+        }
+        jumpBtn.addEventListener('mousedown', jump);
+        jumpBtn.addEventListener('touchstart', (e) => { jump(); e.preventDefault(); });
+
+        // Keyboard Support for Testing on Desktop
+        const keys = {};
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        // --- MULTIPLAYER NETWORKING (PeerJS) ---
+        const peer = new Peer(); 
+        let conn = null;
+
+        peer.on('open', (id) => {
+            document.getElementById('my-id').innerText = id;
+            document.getElementById('status').innerText = "Status: Waiting for players...";
+        });
+
+        // Handling incoming connection (Host mode)
+        peer.on('connection', (connection) => {
+            setupConnection(connection);
+        });
+
+        // Initiating connection (Joiner mode)
+        document.getElementById('connect-btn').addEventListener('click', () => {
+            const friendId = document.getElementById('peer-id-input').value.trim();
+            if (friendId) {
+                document.getElementById('status').innerText = "Status: Connecting...";
+                const connection = peer.connect(friendId);
+                setupConnection(connection);
+            }
+        });
+
+        function setupConnection(connection) {
+            conn = connection;
+            document.getElementById('status').innerText = "Status: Connected!";
+            document.getElementById('status').style.color = "#2ecc71";
+
+            // Initialize remote player structure
+            remotePlayer = { x: 0, y: 0, size: 40, color: '#e74c3c' };
+
+            conn.on('data', (data) => {
+                if (data.type === 'move') {
+                    remotePlayer.x = data.x;
+                    remotePlayer.y = data.y;
+                }
+            });
+
+            conn.on('close', () => {
+                document.getElementById('status').innerText = "Status: Disconnected";
+                document.getElementById('status').style.color = "#e74c3c";
+                remotePlayer = null;
+            });
+        }
+
+        // --- GAME LOOP ---
+        function update() {
+            // Handle Keyboard Input over joystick if active
+            if (keys['KeyA'] || keys['ArrowLeft']) moveX = -1;
+            else if (keys['KeyD'] || keys['ArrowRight']) moveX = 1;
+            else if (!isTouching) moveX = 0;
+
+            if (keys['Space'] || keys['KeyW'] || keys['ArrowUp']) jump();
+
+            // Apply Physics to Local Player
+            player.dx = moveX * player.speed;
+            player.dy += player.gravity;
+            player.x += player.dx;
+            player.y += player.dy;
+
+            // Infinite Floor Collision Check
+            if (player.y + player.size > GROUND_Y) {
+                player.y = GROUND_Y - player.size;
+                player.dy = 0;
+                player.grounded = true;
+            }
+
+            // Camera follows local player smoothly
+            camera.x = player.x - canvas.width / 2 + player.size / 2;
+            camera.y = player.y - canvas.height / 2 + player.size / 2;
+
+            // Send Position Data to Peer
+            if (conn && conn.open) {
+                conn.send({ type: 'move', x: player.x, y: player.y });
+            }
+
+            // Clear Screen
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // DRAW WORLD (Everything drawn inside ctx must subtract camera position)
+            ctx.save();
+            ctx.translate(-camera.x, -camera.y);
+
+            // 1. Draw Infinite Procedural Ground Grid Pattern
+            ctx.fillStyle = '#34495e';
+            // Start drawing slightly to the left of the screen and fill past the right side
+            let startGridX = Math.floor(camera.x / 100) * 100 - 100;
+            let endGridX = startGridX + canvas.width + 200;
+
+            ctx.fillRect(startGridX, GROUND_Y, endGridX - startGridX, canvas.height + camera.y);
+
+            // Add grid lines so you can visibly see movement in the infinite space
+            ctx.strokeStyle = '#2c3e50';
+            ctx.lineWidth = 2;
+            for (let x = startGridX; x < endGridX; x += 60) {
+                ctx.beginPath();
+                ctx.moveTo(x, GROUND_Y);
+                ctx.lineTo(x, GROUND_Y + 1000);
+                ctx.stroke();
+            }
+
+            // 2. Draw Remote Player (Friend)
+            if (remotePlayer) {
+                ctx.fillStyle = remotePlayer.color;
+                ctx.fillRect(remotePlayer.x, remotePlayer.y, remotePlayer.size, remotePlayer.size);
+                // Draw remote player tag
+                ctx.fillStyle = 'white';
+                ctx.font = '12px sans-serif';
+                ctx.fillText("Friend", remotePlayer.x, remotePlayer.y - 10);
+            }
+
+            // 3. Draw Local Player
+            ctx.fillStyle = player.color;
+            ctx.fillRect(player.x, player.y, player.size, player.size);
+            
+            // Draw a little eye pointing in movement direction
+            ctx.fillStyle = 'white';
+            let eyeOffset = moveX >= 0 ? 25 : 5;
+            ctx.fillRect(player.x + eyeOffset, player.y + 10, 8, 8);
+
+            ctx.restore();
+
+            requestAnimationFrame(update);
+        }
+
+        // Start loop
+        update();
+    </script>
+</body>
+</html>
